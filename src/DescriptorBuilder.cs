@@ -70,7 +70,7 @@ public unsafe sealed class DescriptorBuilder : IDisposable
                     TuneTail(chain, nodes, cfg);
                     // Real terrain queries replace the flat character-relative plane.
                     sim[36] &= 0xF7;
-                    if (cfg.GroundCollision || cfg.SceneCollision) sim[37] = 142;
+                    if (cfg.GroundCollision || cfg.SceneCollision || cfg.CharacterCollision) sim[37] = 142;
                     if (cfg.BodyCollision > 0) AddBodyCollision(original, sim, chain, nodes, cfg.BodyCollision);
                 }
             }

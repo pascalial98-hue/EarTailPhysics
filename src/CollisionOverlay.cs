@@ -9,7 +9,7 @@ public sealed class CollisionOverlay(IGameGui gameGui)
     public static readonly string[] NodeNames = ["尾根 · b", "靠根段 · c", "中段 · d", "后段 · e", "末端 · 虚拟节点"];
     private static readonly uint[] Colors = [0xFFDFB477, 0xFF78D5AB, 0xFFFFC26C, 0xFFDC8FD9, 0xFF8DD7ED];
 
-    public void Draw(CollisionPreview? preview, int highlighted)
+    internal void Draw(CollisionPreview? preview, int highlighted, ReadOnlySpan<BodyCapsule> bodies)
     {
         if (preview is not { Fresh: true }) return;
         var draw = ImGui.GetBackgroundDrawList();
@@ -17,6 +17,12 @@ public sealed class CollisionOverlay(IGameGui gameGui)
         draw.PushClipRect(viewport.Pos, viewport.Pos + viewport.Size, true);
         try
         {
+            foreach (ref readonly var body in bodies)
+            {
+                if (body.Clearance(preview.Nodes[0].Position) > 2) continue;
+                var shape = new SweepShape(body.A, body.B, body.Radius, -1, false);
+                foreach (var line in ColliderWireGeometry.Capsule(shape)) Line(line, 0x888BEC68u, 1);
+            }
             foreach (var sweep in preview.Sweeps)
             {
                 var color = sweep.NodeIndex == highlighted ? 0xFF40FFFFu

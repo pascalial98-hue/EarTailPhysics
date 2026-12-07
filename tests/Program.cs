@@ -57,6 +57,8 @@ unsafe partial class Program
             Assert(existing.Handle[0xD0] == 2 && existing.LeftEarSimulatorIndex == 1 && existing.RightEarSimulatorIndex == 1
                 && existing.LeftEarChainIndex == 0 && existing.RightEarChainIndex == 1, "Existing standard ear chains bind without duplicate creation");
         }
+        using (var actorsOnly = new DescriptorBuilder(h, new Settings { CharacterCollision = true }, true))
+            Assert((*(byte**)(actorsOnly.Handle + 0xD8))[37] == 142, "Character-only collision activates native tail simulation");
         using(var onlyTail=new DescriptorBuilder(h,new Settings{Ears=false},true))
             Assert(onlyTail.HasTail&&!onlyTail.HasEars&&onlyTail.Handle[0xD0]==1,"Tail independent of ears");
         var point=new Vector3(1,-.1f,2);
@@ -74,6 +76,8 @@ unsafe partial class Program
         TestProfiles();
         TestNodeContacts();
         TestWorldContacts();
+        TestCharacterContacts();
+        TestActorDiscovery();
         TestPreviewGeometry();
         TestRuntimeBindingAndWind();
         TestIdleMotions();

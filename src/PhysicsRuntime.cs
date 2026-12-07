@@ -3,6 +3,8 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Numerics;
 using Dalamud.Hooking;
+using Dalamud.Game.ClientState.Objects.Types;
+using NativeActor = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 using Dalamud.Plugin.Services;
 using Dalamud.Game.ClientState.Conditions;
 using GameFramework = FFXIVClientStructs.FFXIV.Client.System.Framework.Framework;
@@ -11,7 +13,6 @@ namespace EarTailPhysics;
 
 public unsafe sealed class PhysicsRuntime : IDisposable
 {
-    public const string SupportedHash = "52042b60631cf2c48851b3aaee36e9ec4fedd6d7f2c68f0e9a8c3befb0af9f98";
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void JobDelegate(nint module, nint updater);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void WindDelegate(nint controller, nint actor, nint draw, float delta, byte flags);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void LoadDelegate(nint module, nint resource, uint slot);
@@ -23,6 +24,11 @@ public unsafe sealed class PhysicsRuntime : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void ConstraintDelegate(nint chain, nint context, byte flags);
 
     private readonly IObjectTable objects;
+    private readonly CharacterSampler characters;
+    internal CharacterFrame Nearby => characters.Frame;
+    public long CharacterCorrections => contacts == null ? 0 : Interlocked.Read(ref contacts.CharacterCorrections);
+    internal bool PublishCharacter(string key, Vector3 a, Vector3 b, float radius) => Supported && !disposed
+        && Volatile.Read(ref settings).CharacterCollision && characters.Proxies.Update(key, a, b, radius, Now);
     private readonly IClientState client;
     private readonly IFramework framework;
     private readonly IPluginLog log;
@@ -46,7 +52,7 @@ public unsafe sealed class PhysicsRuntime : IDisposable
     private int appliedGeneration;
     private nint currentModule, currentSkeleton, currentHandle, currentVector, currentFirstSimulator;
     private nint localDraw, bgModule, contactChain;
-    private bool inPose;
+    private bool inPose, usingPoseCopy;
     private DescriptorBuilder? view;
     private SceneContacts.State? contactState;
     private SceneContacts? contacts;
@@ -86,33 +92,35 @@ public unsafe sealed class PhysicsRuntime : IDisposable
     public PhysicsRuntime(Settings settings, IObjectTable objects, IClientState client, IFramework framework,
         IGameInteropProvider interop, IPluginLog log, ICondition conditions)
     {
+        characters = new(objects);
         this.settings = settings.Snapshot(); this.objects = objects; this.client = client;
         this.framework = framework; this.log = log; this.conditions = conditions;
         var main = Process.GetCurrentProcess().MainModule ?? throw new InvalidOperationException("Process image unavailable");
         using var file = File.OpenRead(main.FileName);
         var hash = Convert.ToHexStringLower(SHA256.HashData(file));
-        if (hash != SupportedHash)
+        var build = ClientBuild.FromHash(hash);
+        if (build == null)
         {
-            Status = "当前客户端尚未适配，物理接管已停用（首版支持国服 2026.11.03）";
+            Status = "当前客户端尚未适配，物理接管已停用（支持国服 2026.11.03、2026.11.25）";
             log.Warning("EarTailPhysics unsupported executable SHA256: {Hash}", hash);
             return;
         }
         var b = main.BaseAddress;
-        var addRef = Marshal.GetDelegateForFunctionPointer<RefDelegate>(b + 0x2FEA70);
-        var release = Marshal.GetDelegateForFunctionPointer<RefDelegate>(b + 0x2FEA40);
-        findBone = Marshal.GetDelegateForFunctionPointer<BoneDelegate>(b + 0x25A5B0);
-        contacts = new SceneContacts(b + 0x5F1670, b + 0x5F1790);
+        var addRef = Marshal.GetDelegateForFunctionPointer<RefDelegate>(b + build.AddRef);
+        var release = Marshal.GetDelegateForFunctionPointer<RefDelegate>(b + build.Release);
+        findBone = Marshal.GetDelegateForFunctionPointer<BoneDelegate>(b + build.FindBone);
+        contacts = new SceneContacts(b + build.Ray, b + build.Sweep);
         try
         {
             // This per-character callback feeds native environment wind before physics jobs.
             // It provides a second, earlier entry instead of relying solely on CreateJobData.
-            windHook = interop.HookFromAddress<WindDelegate>(b + 0x5FC130, OnWind);
-            jobHook = interop.HookFromAddress<JobDelegate>(b + 0x18B96D0, OnCreateJobs);
-            poseHook = interop.HookFromAddress<PoseDelegate>(b + 0x1BE66E0, OnPose);
-            finalizeHook = interop.HookFromAddress<FinalizeDelegate>(b + 0x1BE7560, OnFinalize);
-            constraintHook = interop.HookFromAddress<ConstraintDelegate>(b + 0x1BE6030, OnConstraints);
-            loadHook = interop.HookFromAddress<LoadDelegate>(b + 0x18B9800, (m, h, s) => slots!.GameLoad(m, h, s));
-            unloadHook = interop.HookFromAddress<UnloadDelegate>(b + 0x18BAB30, (m, s) => slots!.GameUnload(m, s));
+            windHook = interop.HookFromAddress<WindDelegate>(b + build.Wind, OnWind);
+            jobHook = interop.HookFromAddress<JobDelegate>(b + build.Jobs, OnCreateJobs);
+            poseHook = interop.HookFromAddress<PoseDelegate>(b + build.Pose, OnPose);
+            finalizeHook = interop.HookFromAddress<FinalizeDelegate>(b + build.FinalizePose, OnFinalize);
+            constraintHook = interop.HookFromAddress<ConstraintDelegate>(b + build.Constraints, OnConstraints);
+            loadHook = interop.HookFromAddress<LoadDelegate>(b + build.Load, (m, h, s) => slots!.GameLoad(m, h, s));
+            unloadHook = interop.HookFromAddress<UnloadDelegate>(b + build.Unload, (m, s) => slots!.GameUnload(m, s));
             slots = new PhysicsResourceSlots(h => addRef(h, 0, 0), h => release(h, 0, 0),
                 (m, h, s) => loadHook.Original(m, h, s), (m, s) => unloadHook.Original(m, s), OnDetached);
             unloadHook.Enable(); loadHook.Enable();
@@ -136,17 +144,41 @@ public unsafe sealed class PhysicsRuntime : IDisposable
     private void OnFramework(IFramework _)
     {
         if (slots?.HasRetired == true) slots.CollectRetired();
-        var actor = objects.LocalPlayer;
-        var draw = actor == null ? 0 : *(nint*)(actor.Address + 0x100);
+        var cfg = Volatile.Read(ref settings);
+        var pose = client.IsGPosing;
+        IGameObject? actor = objects.LocalPlayer;
+        // Slot 201 is the photo-mode copy of the player. Only accept a matching identity.
+        if (actor != null && pose && !cfg.PauseInGPose)
+        {
+            var copy = objects[201];
+            actor = copy is ICharacter && string.Equals(copy.Name.TextValue, actor.Name.TextValue, StringComparison.Ordinal) ? copy : null;
+        }
+        var driveCopy = pose && !cfg.PauseInGPose;
+        if (usingPoseCopy != driveCopy)
+        {
+            Volatile.Write(ref localDraw, 0);
+            try { Restore(); }
+            catch (Exception ex)
+            {
+                failed = true;
+                Status = "角色切换时恢复物理失败，请重绘自身";
+                log.Error(ex, "Could not restore the previous physics owner on GPose transition");
+            }
+            usingPoseCopy = driveCopy;
+            Interlocked.Increment(ref generation);
+        }
+        if (pose != inPose) { inPose = pose; Interlocked.Increment(ref generation); }
+        var draw = actor == null ? 0 : (nint)((NativeActor*)actor.Address)->DrawObject;
         if (draw != Volatile.Read(ref localDraw)) { Interlocked.Increment(ref generation); idleMotion.Reset(); }
         Volatile.Write(ref localDraw, draw);
         if (!failed && Rebuilds == 0)
             Status = draw == 0 ? "等待可用的自身角色" : "已找到自身，等待物理入口回调";
-        var pose = client.IsGPosing;
-        if (pose != inPose) { inPose = pose; Interlocked.Increment(ref generation); }
+
         var game = GameFramework.Instance();
         Volatile.Write(ref bgModule, game == null ? 0 : (nint)game->BGCollisionModule);
-        var cfg = Volatile.Read(ref settings);
+        var active = !disposed && !failed && cfg.Enabled && cfg.CharacterCollision && cfg.TailStrength > 0
+            && !(pose && cfg.PauseInGPose) && !conditions[ConditionFlag.BetweenAreas] && !conditions[ConditionFlag.BetweenAreas51];
+        characters.Update(actor, draw, active, client.TerritoryType, pose, Now);
         var binding = Volatile.Read(ref idleBindings);
         var tailIdle = cfg.TailStrength > 0 && binding.Tail != 0;
         var earsIdle = cfg.Ears && (binding.LeftEar != 0 || binding.RightEar != 0);
@@ -393,7 +425,9 @@ public unsafe sealed class PhysicsRuntime : IDisposable
                 Interlocked.Increment(ref tailPoseCallbacks);
                 // Keep one immutable profile across all substeps and the corresponding preview.
                 var cfg = state.FrameSettings ??= Volatile.Read(ref settings);
-                contacts!.Resolve((byte*)chain, state, cfg, Volatile.Read(ref bgModule));
+                if (cfg.Enabled && cfg.TailStrength > 0)
+                    contacts!.Resolve((byte*)chain, state, cfg, Volatile.Read(ref bgModule),
+                        characters.Frame.For(Volatile.Read(ref localDraw), Now));
             }
         }
         catch (Exception ex) { StopContacts(ex); }

@@ -14,7 +14,7 @@ CN `2026.11.03.0000.0000`, executable SHA-256:
 52042b60631cf2c48851b3aaee36e9ec4fedd6d7f2c68f0e9a8c3befb0af9f98
 ```
 
-Hooks and native calls are enabled only for that exact executable. Addresses below are RVAs for this binary, not portable offsets:
+The table below records the original client. Both supported binaries have separate, exact fingerprint profiles in `src/ClientBuild.cs`. The 2026.11.25.0000.0000 executable has SHA-256 `15a24e8e26491b0cd0cb210897b8cc3540b786cf9d982e4102f6681fefdb3fb4`. Its wind, pose, constraints, finalization, resource and BG operations were matched offline against the earlier call paths. Unknown executables remain inactive.
 
 | Operation | RVA |
 |---|---|
@@ -116,3 +116,9 @@ A local target-pose comparison skinned a known long-fur mesh with its original w
 - [VFXEditor PHYB node format](https://github.com/0ceal0t/Dalamud-VFXEditor/blob/49012104303caae373ac4b37b385a3affedca472/VFXEditor/Formats/PhybFormat/Simulator/Chain/PhybNode.cs)
 
 The current upstream names for native fields `0x447` / `0x448` differ from the local executable's flag loader. This plugin follows the audited local mapping; an upstream name alone is not treated as proof of local behavior.
+
+## Character contact IPC
+
+On the framework thread the plugin samples visible world characters from the object table at up to 30 Hz. It uses model position, height and hit radius, includes untargetable actors, and excludes the local draw and UI preview slots. Up to 32 nearby bodies enter each immutable snapshot. The physics worker accepts snapshots for its local owner for 200 ms. Each dynamic tail node projects out of overlapping bodies before native pose construction. This is a discrete capsule approximation. The 6 m candidate range is measured to the capsule surface from the player origin.
+
+For custom actors outside the object table a creator can call the Dalamud IPC function `EarTailPhysics.SetCharacterCapsule.V1` with `(string key, System.Numerics.Vector3 a, System.Numerics.Vector3 b, float radius)`, returning `bool`. Prefix each key with the producer plugin name. Supply the two world-space segment endpoints and radius in metres. Equal endpoints describe a sphere. Republish active shapes at 10 Hz or faster and stop publishing on despawn. Entries expire after 350 ms. Redraw, territory and photo-mode transitions clear the registry. The receiver accepts radii from 0.02 to 3 m and axes up to 20 m. Built-in object-table actors already have a body, so only publish unlisted geometry. No dependency on the creating plugin is required.

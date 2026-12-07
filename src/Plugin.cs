@@ -1,5 +1,6 @@
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using Dalamud.Plugin.Ipc;
 using Dalamud.Game.Command;
 using Dalamud.Bindings.ImGui;
 using System.Numerics;
@@ -13,6 +14,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Settings cfg;
     private readonly PhysicsRuntime runtime;
     private readonly CollisionOverlay overlay;
+    private readonly ICallGateProvider<string, Vector3, Vector3, float, bool> proxy;
     private int highlighted = -1;
     private bool open;
     private static readonly string[] EarNames = ["1 · 轻柔", "2 · 自然", "3 · 明显", "4 · 强烈"];
@@ -27,6 +29,8 @@ public sealed class Plugin : IDalamudPlugin
         cfg = (pi.GetPluginConfig() as Settings ?? new Settings()).Snapshot();
         overlay = new CollisionOverlay(gameGui);
         runtime = new PhysicsRuntime(cfg, objects, client, framework, interop, log, conditions);
+        proxy = pi.GetIpcProvider<string, Vector3, Vector3, float, bool>("EarTailPhysics.SetCharacterCapsule.V1");
+        proxy.RegisterFunc(runtime.PublishCharacter);
         commands.AddHandler("/earphysics", new CommandInfo((_, _) => open = !open) { HelpMessage = "耳尾物理增强：打开独立设置" });
         pi.UiBuilder.Draw += Draw;
         pi.UiBuilder.OpenConfigUi += Open;
@@ -41,14 +45,14 @@ public sealed class Plugin : IDalamudPlugin
         DrawSettings();
         var show = open && cfg.ShowCollisionPreview && cfg.Enabled && cfg.TailStrength > 0;
         runtime.SetPreviewVisible(show);
-        if (show) overlay.Draw(runtime.Preview, highlighted);
+        if (show) overlay.Draw(runtime.Preview, highlighted, cfg.CharacterCollision ? runtime.Nearby.Bodies : []);
     }
 
     private void DrawSettings()
     {
         if (!open) return;
         ImGui.SetNextWindowSize(new Vector2(530, 0), ImGuiCond.FirstUseEver);
-        if (!ImGui.Begin("耳尾物理增强 · 0.1.8 测试版", ref open, ImGuiWindowFlags.AlwaysAutoResize))
+        if (!ImGui.Begin("耳尾物理增强 · 0.1.9 测试版", ref open, ImGuiWindowFlags.AlwaysAutoResize))
         { ImGui.End(); return; }
         try
         {
@@ -63,16 +67,19 @@ public sealed class Plugin : IDalamudPlugin
             changed |= ImGui.Combo("尾巴类型", ref cfg.TailType, TailNames, TailNames.Length);
             changed |= ImGui.Combo("尾巴惯性", ref cfg.TailStrength, StrengthNames, StrengthNames.Length);
             ImGui.BeginDisabled(cfg.TailStrength == 0);
-            changed |= ImGui.Combo("身体碰撞（试验）", ref cfg.BodyCollision, BodyNames, BodyNames.Length);
+            changed |= ImGui.Combo("自身身体碰撞（试验）", ref cfg.BodyCollision, BodyNames, BodyNames.Length);
             changed |= ImGui.Checkbox("地面碰撞（试验）", ref cfg.GroundCollision);
             changed |= ImGui.Checkbox("场景碰撞（试验）", ref cfg.SceneCollision);
+            changed |= ImGui.Checkbox("其他角色碰撞（试验）", ref cfg.CharacterCollision);
+            if (cfg.CharacterCollision)
+                ImGui.TextWrapped("自己的尾巴会避让附近玩家、NPC 和本地虚拟角色的身体。绿色线框显示近处角色的身体范围。");
             if (ImGui.CollapsingHeader("尾巴节点碰撞与预览", ImGuiTreeNodeFlags.DefaultOpen))
             {
                 changed |= ImGui.Checkbox("保护尾根", ref cfg.ProtectRoot);
                 ImGui.SameLine();
                 changed |= ImGui.Checkbox("保护靠根段", ref cfg.ProtectProximal);
                 if (!cfg.ProtectRoot || !cfg.ProtectProximal)
-                    ImGui.TextWrapped("取消保护后该节点也参与地面／场景接触，可能使尾根偏离连接处或抖动。");
+                    ImGui.TextWrapped("取消保护后该节点也参与地面、场景和角色接触，可能使尾根偏离连接处或抖动。");
                 for (var i = 0; i < 5; i++)
                 {
                     ImGui.BeginDisabled(cfg.IsProtected(i));
@@ -86,7 +93,7 @@ public sealed class Plugin : IDalamudPlugin
                     ImGui.EndDisabled();
                 }
                 changed |= ImGui.Checkbox("显示碰撞体预览（设置窗口打开时）", ref cfg.ShowCollisionPreview);
-                ImGui.TextWrapped("半径实时生效，用于地面和场景；身体碰撞仍使用上方预设。半径 0 关闭该节点接触，骨链约束仍会联动。");
+                ImGui.TextWrapped("半径实时生效，用于地面、场景和其他角色；身体碰撞仍使用上方预设。半径 0 关闭该节点接触，骨链约束仍会联动。");
                 if (cfg.ShowCollisionPreview)
                 {
                     ImGui.TextWrapped("球体表示节点接触范围，胶囊表示骨段扫掠范围。黄色为当前调整项，橙色为接触，灰色为保护／关闭或未启用碰撞。线框可透过场景显示。");
@@ -104,9 +111,19 @@ public sealed class Plugin : IDalamudPlugin
             ImGui.Separator();
             ImGui.TextWrapped(runtime.Status);
             if (cfg.RandomIdleMotions) ImGui.TextWrapped(runtime.IdleStatus);
-            if (cfg.GroundCollision || cfg.SceneCollision)
+            if (cfg.CharacterCollision)
             {
-                ImGui.TextUnformatted($"场景查询 {runtime.Queries} 次 · 发生接触 {runtime.Contacts} 次");
+                var bodies = runtime.Nearby.Bodies;
+                int players = 0, npcs = 0, local = 0;
+                foreach (var body in bodies)
+                    if (body.Source == CharacterSource.Player) players++;
+                    else if (body.Source == CharacterSource.Npc) npcs++;
+                    else local++;
+                ImGui.TextUnformatted($"附近：玩家 {players} · NPC {npcs} · 本地角色 {local}　角色接触修正 {runtime.CharacterCorrections} 次");
+            }
+            if (cfg.GroundCollision || cfg.SceneCollision || cfg.CharacterCollision)
+            {
+                ImGui.TextUnformatted($"场景查询 {runtime.Queries} 次 · 合计接触修正 {runtime.Contacts} 次");
                 ImGui.TextWrapped(runtime.ContactStatus);
             }
             if (ImGui.CollapsingHeader("运行状态（排查）"))
@@ -138,6 +155,7 @@ public sealed class Plugin : IDalamudPlugin
         pi.UiBuilder.OpenConfigUi -= Open;
         pi.UiBuilder.OpenMainUi -= Open;
         commands.RemoveHandler("/earphysics");
+        proxy.UnregisterFunc();
         runtime.Dispose();
     }
 }

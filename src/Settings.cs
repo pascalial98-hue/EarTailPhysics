@@ -14,6 +14,7 @@ public sealed class Settings : IPluginConfiguration
     public int BodyCollision = 0;
     public bool GroundCollision;
     public bool SceneCollision;
+    public bool CharacterCollision;
     public float ContactRadius = 0.045f;
     // ContactRadius is retained only for migration from version 1.
     public float[]? ContactNodeRadii;
@@ -53,5 +54,5 @@ public sealed class Settings : IPluginConfiguration
     public bool SameNativeConfiguration(Settings other) =>
         Enabled == other.Enabled && Ears == other.Ears && EarGrade == other.EarGrade &&
         TailType == other.TailType && TailStrength == other.TailStrength && BodyCollision == other.BodyCollision &&
-        GroundCollision == other.GroundCollision && SceneCollision == other.SceneCollision && PauseInGPose == other.PauseInGPose;
+        GroundCollision == other.GroundCollision && SceneCollision == other.SceneCollision && CharacterCollision == other.CharacterCollision && PauseInGPose == other.PauseInGPose;
 }

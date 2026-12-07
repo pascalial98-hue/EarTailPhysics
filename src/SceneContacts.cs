@@ -37,19 +37,29 @@ public unsafe sealed class SceneContacts
     }
     private readonly RayDelegate ray;
     private readonly SweepDelegate sweep;
-    public long Queries, Contacts, SceneHits, GroundHits, InvalidHits, TriangleNormals;
+    public long Queries, Contacts, SceneHits, GroundHits, InvalidHits, TriangleNormals, CharacterCorrections;
     public SceneContacts(nint rayAddress, nint sweepAddress)
     {
         ray = Marshal.GetDelegateForFunctionPointer<RayDelegate>(rayAddress);
         sweep = Marshal.GetDelegateForFunctionPointer<SweepDelegate>(sweepAddress);
     }
 
-    public bool Resolve(byte* chain, State state, Settings cfg, nint bgModule)
+    public bool Resolve(byte* chain, State state, Settings cfg, nint bgModule) =>
+        Resolve(chain, state, cfg, bgModule, []);
+
+    internal bool Resolve(byte* chain, State state, Settings cfg, nint bgModule, ReadOnlySpan<BodyCapsule> bodies)
     {
         Array.Clear(state.SpatialSweeps);
         Array.Clear(state.Normals);
-        if (!cfg.GroundCollision && !cfg.SceneCollision) { state.LastResult = "地面／场景碰撞未开启"; return false; }
-        if (bgModule == 0) { state.LastResult = "等待场景碰撞模块"; return false; }
+        var ground = cfg.GroundCollision && bgModule != 0;
+        var scene = cfg.SceneCollision && bgModule != 0;
+        if (!ground && !scene && (!cfg.CharacterCollision || bodies.IsEmpty))
+        {
+            state.Initialized = false;
+            state.LastResult = (cfg.GroundCollision || cfg.SceneCollision) && bgModule == 0 ? "等待场景碰撞模块"
+                : cfg.CharacterCollision ? "等待附近角色" : "地面／场景碰撞未开启";
+            return false;
+        }
         if (cfg.GetContactRadius(0) == 0 && cfg.GetContactRadius(1) == 0 && cfg.GetContactRadius(2) == 0
             && cfg.GetContactRadius(3) == 0 && cfg.GetContactRadius(4) == 0)
         { state.Initialized = false; state.LastResult = "所有接触节点均为保护或半径 0"; return false; }
@@ -79,6 +89,7 @@ public unsafe sealed class SceneContacts
         }
         int* flags = stackalloc int[] { 0x4000, 0, 0x4000, 0 };
         var any = false;
+        var characterHit = false;
         for (var iteration = 0; iteration < 4; iteration++)
         {
             ContactMath.KeepLengths(state.Points, state.Lengths, cfg);
@@ -87,7 +98,12 @@ public unsafe sealed class SceneContacts
                 var radius = cfg.GetContactRadius(i);
                 if (radius == 0) continue;
                 ref var next = ref state.Points[i];
-                if (cfg.SceneCollision)
+                if (cfg.CharacterCollision && BodyCapsule.ProjectNearest(bodies, ref next, state.Previous[i], radius, out var characterNormal))
+                {
+                    state.Normals[i] = characterNormal;
+                    characterHit = any = true;
+                }
+                if (scene)
                 {
                     // Temporal sweep prevents tunnelling; link sweep catches static wall intersections.
                     var start = iteration == 0 || i == 0 ? state.Previous[i] : state.Points[i - 1];
@@ -114,7 +130,7 @@ public unsafe sealed class SceneContacts
                         }
                     }
                 }
-                if (cfg.GroundCollision)
+                if (ground)
                 {
                     var origin = next + Vector3.UnitY * .6f;
                     var down = -Vector3.UnitY;
@@ -153,6 +169,7 @@ public unsafe sealed class SceneContacts
                     *velocity = space.VelocityToLocal(ContactMath.RemoveInwardVelocity(worldVelocity, normal) * .9f);
                 }
             }
+            if (characterHit) Interlocked.Increment(ref CharacterCorrections);
             Interlocked.Increment(ref Contacts);
             state.ContactAdjusted = true;
         }
@@ -175,7 +192,7 @@ public unsafe sealed class SceneContacts
         var nativeNodes = *(byte**)(chain + 0x28);
         state.PoseOffset = nativeNodes == null ? float.NaN : 0;
         var sweeps = new List<SweepShape>(4);
-        var active = sceneAvailable && (cfg.GroundCollision || cfg.SceneCollision);
+        var active = cfg.CharacterCollision || (sceneAvailable && (cfg.GroundCollision || cfg.SceneCollision));
         for (var i = 0; i < 5; i++)
         {
             var position = space.ToWorld(*(Vector3*)(particles + i * 96));

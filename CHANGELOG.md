@@ -1,3 +1,9 @@
+# 0.1.9.0 — 2026-12-07
+
+- Support CN client 2026.11.25.0000.0000 with Dalamud API 15. Retain the previous CN build profile.
+- Add independent, opt-in collision between the local tail and nearby players, NPCs and client-created actors, including an IPC for render-only proxies. The settings window shows nearby actor counts, contact corrections and body previews.
+- Use the player's own photo-mode copy when GPose takeover is enabled. Filter self and UI previews and expire old actor snapshots.
+
 # 0.1.8.0 — 2026-11-21
 
 - Start fluffy idle actions at the first skinned tail link, pivoting around the original attachment. Stagger the following three links. Bank an upright tail sideways during the lead swing.

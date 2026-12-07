@@ -1,4 +1,4 @@
-param([string]$DalamudLibPath = "$env:APPDATA\XIVLauncherCN\addon\Hooks\15.0.4.0")
+param([string]$DalamudLibPath = "$env:APPDATA\XIVLauncherCN\addon\Hooks\15.0.4.2")
 $ErrorActionPreference = 'Stop'
 $sdk = Get-Command dotnet -ErrorAction SilentlyContinue
 $dotnetExe = if (Test-Path 'D:\modding\tools\dotnet-sdk-10.0.100\dotnet.exe') { 'D:\modding\tools\dotnet-sdk-10.0.100\dotnet.exe' } elseif ($sdk) { $sdk.Source } else { throw '.NET 10 SDK required' }
